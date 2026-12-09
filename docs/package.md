@@ -90,9 +90,9 @@ failure its serve record names. Switching models stops one server and starts
 the next. The app starts nothing by itself: its window opens on the Server,
 where models download, start and switch, beside the Chat; the menu bar's panel
 and the Chat's composer start and switch them too. The toolbar's switch
-opens the Chat, whose sidebar of conversations ⌘B hides, and the Server's
-button at its end the Server: it shows the model that runs, a spinner while
-one starts and a ring for a download's progress. Models, locks and
+opens the Chat, whose sidebar of conversations ⌘B hides, and the Dashboard,
+and the Server's button at its end the Server: it shows the model that runs,
+a spinner while one starts and a ring for a download's progress. Models, locks and
 downloads are the ones a packaged `splash` uses, in `~/Library/Application
 Support/Splash`, its models in the data directory `SPLASH_DATA_DIR` names where
 it names one, and the Hugging Face cache, where the user's login shell has
@@ -156,7 +156,17 @@ first, how far it has read its prompt or answered, or why it waits, back too
 where the engine suspends it, until the line that ends it, which names it by
 the same id, or a status no longer has it; a run whose engine failed before
 its first token ends as run again, and the restarted engine's run of the
-request is a row of its own. A start that fails
+request is a row of its own. The Dashboard, the switch's other segment (⌘3),
+shows all of that status says of the instance: its health — what serves and
+for how long, the Mac's thermal state and memory pressure, the admission
+queue, the engine loop's longest step, the transport and the weights' idle
+release — its throughput's percentiles (a first token's p95, between two of a
+request's tokens, the drafting), the requests' counts and the ones the engine
+holds now, the cache and the SSD's (the hit rates, the prompts resumed, the
+reads and writes, the write-behind queue and any damage), the memory ledger's
+charge, headroom and accounts, and the setup: the Mac, the context and what
+bounds it, the precision, the Neural Engine, web search, vision and reasoning.
+A start that fails
 says why, as its serve record
 has it, the log keeping the starts before it; one that failed for want of
 memory offers the start that would fit, under a memory limit that holds the

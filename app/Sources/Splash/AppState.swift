@@ -6,10 +6,10 @@ import Observation
 /// conversations.
 @MainActor @Observable
 final class AppState {
-    /// The window's two parts: the Server, where models download, start and change, which the
-    /// button at the toolbar's end opens, and the Chat with the model that runs. The window opens
-    /// on the Server.
-    enum Section: Hashable { case server, chat }
+    /// The window's three parts: the Server, where models download, start and change, which the
+    /// button at the toolbar's end opens, the Chat with the model that runs, and the Dashboard
+    /// that watches the server that runs. The window opens on the Server.
+    enum Section: Hashable { case server, chat, dashboard }
 
     /// Where the app keeps what it writes: the logs of its server and downloads, and the chats.
     struct Folders {
