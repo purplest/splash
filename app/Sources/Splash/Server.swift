@@ -130,6 +130,15 @@ final class Server {
     /// Once ready: what the Dashboard screen shows of the instance beyond `activity`, as its status
     /// gives it.
     private(set) var dashboard = Dashboard()
+    /// The status polls the Dashboard's trends draw: one a poll, the latest `historyKept`, each
+    /// with the rates the deltas of the two polls say.
+    private(set) var samples: [Sample] = []
+    /// What each running request had generated at its last poll, for its own rate; not shown
+    /// itself, so it stays out of observation.
+    @ObservationIgnored private var generatedByRequest: [Int: (at: Date, count: Int)] = [:]
+    /// How many polls the history keeps: 300 of them are ten minutes at the two-second poll, and
+    /// fifty at the menu bar's ten.
+    nonisolated static let historyKept = 300
     /// Once ready: what the server does.
     var serving: Serving { recovering ? .recovering : asleep ? .sleeping : .running }
     /// Whether the model answers a request now: ready, and not recovering.
@@ -256,6 +265,83 @@ final class Server {
         var deviceName: String? = nil
         var gpuCores: Int? = nil
         var physicalMemoryBytes: Int64? = nil
+        /// The scheduler's own counts: what it reads and answers now, what queues for it, and what
+        /// waits for a prefix, for memory or for a mask.
+        var prefilling: Int? = nil
+        var decoding: Int? = nil
+        var queued: Int? = nil
+        var waitingPrefix: Int? = nil
+        var waitingResources: Int? = nil
+        var waitingMask: Int? = nil
+        /// The KV page pool: the pages active of those allocated, what they hold, and what the
+        /// cache of freed pages can give back.
+        var kvPagesActive: Int? = nil
+        var kvPagesAllocated: Int? = nil
+        var kvActiveBytes: Int64? = nil
+        var kvReclaimableBytes: Int64? = nil
+        /// The state cache: its entries, those in use, what they hold, the evictions, the disk
+        /// hits, the offloads and those that failed.
+        var stateEntries: Int? = nil
+        var stateInUse: Int? = nil
+        var stateBytes: Int64? = nil
+        var stateEvictions: Int? = nil
+        var stateDiskHits: Int? = nil
+        var stateOffloads: Int? = nil
+        var stateOffloadFailures: Int? = nil
+        /// The KV spill to the SSD: the moves and the unspills.
+        var spillMoves: Int? = nil
+        var spillUnspills: Int? = nil
+        /// The streamed table's read errors.
+        var tableReadErrors: Int? = nil
+        /// The GPU's own health, as the engine says it, and its failures past the ledger and on
+        /// the GPU.
+        var metalHealthy: Bool? = nil
+        var metalFailure: String? = nil
+        var capacityFailures: Int? = nil
+        var metalFailures: Int? = nil
+        /// The Neural Engine split's share of the rows, its time and its evaluations, and the
+        /// reruns it took.
+        var aneShare: Double? = nil
+        var aneMs: Double? = nil
+        var aneEvaluations: Int? = nil
+        var aneReruns: Int? = nil
+        /// Web search's rounds and its results per query.
+        var webSearchRounds: Int? = nil
+        var webSearchResults: Int? = nil
+        /// The tokenizer cache: its hits, misses, evictions, the tokens it reused and what it
+        /// holds.
+        var tokenizerHits: Int? = nil
+        var tokenizerMisses: Int? = nil
+        var tokenizerEvictions: Int? = nil
+        var tokenizerReusedTokens: Int? = nil
+        var tokenizerBytes: Int64? = nil
+        /// The frontend's preparation: its capacity, what it prepares and what waits.
+        var prepCapacity: Int? = nil
+        var prepActive: Int? = nil
+        var prepWaiting: Int? = nil
+        /// The weights coming back for a request, as they are released (`asleep`) beside it.
+        var weightsRestoring: Bool? = nil
+        /// The transport's answer to the status: stale, and how old the snapshot it answered from
+        /// was.
+        var statusStale: Bool? = nil
+        var statusAgeMs: Double? = nil
+        /// The admission queue beyond what waits: held behind a refusal, suspended, restoring,
+        /// whether the server is draining, and the wait that stalled.
+        var admissionRefused: Int? = nil
+        var admissionSuspended: Int? = nil
+        var admissionDraining: Bool? = nil
+        var admissionRestoring: Int? = nil
+        var stalledWaitMs: Double? = nil
+        /// The ledger's refusals: the reservations it denied, and whether growth is allowed.
+        var deniedReservations: Int? = nil
+        var growthAllowed: Bool? = nil
+        /// The SSD cache's KV: the restores, copies and demotions that failed, the pages pending
+        /// their copy, and what the volume has free.
+        var kvRestoreFailures: Int? = nil
+        var kvCopyFailures: Int? = nil
+        var kvDemotionFailures: Int? = nil
+        var kvPendingPages: Int? = nil
+        var volumeAvailableBytes: Int64? = nil
 
         /// One account of the engine's memory ledger: its name, what it holds and its cap.
         struct Account: Equatable, Identifiable {
@@ -264,6 +350,66 @@ final class Server {
             var current: Int64? = nil
             var cap: Int64? = nil
         }
+    }
+
+    /// One poll of the status, as the Dashboard's trends keep it: the server's own cumulative
+    /// token counts at it, what it held, how many requests it ran, and the rates the deltas of
+    /// the two polls say.
+    struct Sample: Equatable {
+        var at: Date
+        var generated: Int
+        var read: Int
+        var memory: Int64?
+        var running: Int
+        /// Tokens per second the server answered over the span to `previous`, nil where the
+        /// counter went back (a restart) or this was the first poll.
+        var decodeRate: Double?
+        /// Tokens per second the server read over that span, on the same terms.
+        var prefillRate: Double?
+    }
+
+    /// The sample a poll's `activity` makes, with the rates the deltas from `previous` say.
+    nonisolated static func sample(_ previous: Sample?, _ activity: Activity, at now: Date) -> Sample {
+        var sample = Sample(at: now, generated: activity.generated, read: activity.read,
+                            memory: activity.memory, running: activity.running,
+                            decodeRate: nil, prefillRate: nil)
+        guard let previous else { return sample }
+        let span = now.timeIntervalSince(previous.at)
+        guard span > 0 else { return sample }
+        sample.decodeRate = Self.rate(activity.generated - previous.generated, over: span)
+        sample.prefillRate = Self.rate(activity.read - previous.read, over: span)
+        return sample
+    }
+
+    /// Tokens per second over a span, nil where the counter went back — a restart — or the span
+    /// says nothing.
+    nonisolated static func rate(_ tokens: Int, over span: TimeInterval) -> Double? {
+        guard tokens >= 0, span > 0 else { return nil }
+        return Double(tokens) / span
+    }
+
+    /// The current rate as the latest `count` polls say it: the average of the ones that had a
+    /// rate, nil where none did.
+    nonisolated static func windowRate(_ samples: [Sample], _ count: Int,
+                                       _ pick: (Sample) -> Double?) -> Double? {
+        let rates = samples.suffix(count).compactMap(pick)
+        guard !rates.isEmpty else { return nil }
+        return rates.reduce(0, +) / Double(rates.count)
+    }
+
+    /// What each of `live`'s requests generates per second since `previous` saw it, and the counts
+    /// to keep for the next poll. A request whose count went back restarted; it has no rate this
+    /// poll, and a request `previous` no longer has forgets its count.
+    nonisolated static func advance(_ previous: [Int: (at: Date, count: Int)], with live: [LiveRequest],
+                                    at now: Date) -> ([Int: Double], [Int: (at: Date, count: Int)]) {
+        var rates: [Int: Double] = [:]
+        var next: [Int: (Date, Int)] = [:]
+        for request in live {
+            next[request.id] = (now, request.written)
+            guard let last = previous[request.id] else { continue }
+            rates[request.id] = Self.rate(request.written - last.count, over: now.timeIntervalSince(last.at))
+        }
+        return (rates, next)
     }
 
     /// What a reasoning effort does to the served model, as `/v1/models` reports it from its
@@ -367,6 +513,8 @@ final class Server {
         cacheOff = nil
         lanesCost = nil
         activity = Activity()
+        samples = []
+        generatedByRequest = [:]
         requests = []
         acceptsImages = false
         limits = nil
@@ -573,16 +721,32 @@ final class Server {
     /// Asks the server's status and takes what it reports.
     private func askStatus() async {
         guard let report = await status(), phase == .ready else { return }
+        let now = Date.now
         asleep = report.asleep
         recovering = report.recovering
         activity = report.activity
         dashboard = report.dashboard
-        requests = ServedRequest.taking(report.live, taken: report.taken, into: requests)
+        // What each request generates per second, as the polls since its last say it; a request
+        // this poll first sees has none.
+        let (rates, generated) = Self.advance(generatedByRequest, with: report.live, at: now)
+        generatedByRequest = generated
+        var live = report.live
+        for index in live.indices { live[index].rate = rates[live[index].id] }
+        requests = ServedRequest.taking(live, taken: report.taken, into: requests)
+        // The poll the Dashboard's trends draw: the sample it makes of the server's own counts.
+        samples.append(Self.sample(samples.last, report.activity, at: now))
+        if samples.count > Self.historyKept { samples.removeFirst(samples.count - Self.historyKept) }
         // A relaunched engine may serve less context than the first did.
         if let served = report.context { context = served }
         cacheOff = report.cacheOff
         lanesCost = report.lanesCost
     }
+
+    /// The rate the server answers at now, as the latest half minute's polls say it; nil where
+    /// none did — the trend's line says the shape, this says the figure beside it.
+    var decodeRate: Double? { Self.windowRate(samples, 15) { $0.decodeRate } }
+    /// The rate the server reads prompts at now, on the same terms.
+    var prefillRate: Double? { Self.windowRate(samples, 15) { $0.prefillRate } }
 
     /// The requests a server answers at once past the default's, the context it serves with them
     /// and the context the default's four would leave (`memory_plan.budget`).
@@ -690,7 +854,60 @@ final class Server {
                 contextBound: status.memory_plan?.budget?.context_bounds?.bound,
                 deviceName: status.memory_plan?.device?.device_name,
                 gpuCores: status.memory_plan?.device?.gpu_core_count,
-                physicalMemoryBytes: status.memory_plan?.device?.physical_memory_bytes
+                physicalMemoryBytes: status.memory_plan?.device?.physical_memory_bytes,
+                prefilling: status.scheduler?.prefilling,
+                decoding: status.scheduler?.decoding,
+                queued: status.scheduler?.queued,
+                waitingPrefix: status.scheduler?.waiting_prefix,
+                waitingResources: status.scheduler?.waiting_resources,
+                waitingMask: status.scheduler?.waiting_mask,
+                kvPagesActive: status.kv?.pages_active,
+                kvPagesAllocated: status.kv?.pages_allocated,
+                kvActiveBytes: status.kv?.active_bytes,
+                kvReclaimableBytes: status.kv?.reclaimable_bytes,
+                stateEntries: status.state?.entries,
+                stateInUse: status.state?.in_use,
+                stateBytes: status.state?.bytes,
+                stateEvictions: status.state?.evictions,
+                stateDiskHits: status.state?.disk_hits,
+                stateOffloads: status.state?.offloads,
+                stateOffloadFailures: status.state?.offload_failures,
+                spillMoves: status.kv_spill?.spill_moves,
+                spillUnspills: status.kv_spill?.unspills,
+                tableReadErrors: status.streamed_table?.read_errors,
+                metalHealthy: status.metal?.healthy,
+                metalFailure: status.metal?.failure_reason,
+                capacityFailures: status.metrics?.capacity_failures,
+                metalFailures: status.metrics?.metal_failures,
+                aneShare: status.ane_ffn?.share,
+                aneMs: status.ane_ffn?.ane_ms,
+                aneEvaluations: status.ane_ffn?.evaluations,
+                aneReruns: status.ane_ffn?.reruns,
+                webSearchRounds: status.web_search?.max_rounds,
+                webSearchResults: status.web_search?.results_per_query,
+                tokenizerHits: status.tokenizer_cache?.hits,
+                tokenizerMisses: status.tokenizer_cache?.misses,
+                tokenizerEvictions: status.tokenizer_cache?.evictions,
+                tokenizerReusedTokens: status.tokenizer_cache?.reused_tokens,
+                tokenizerBytes: status.tokenizer_cache?.bytes,
+                prepCapacity: status.frontend?.preparation_capacity,
+                prepActive: status.frontend?.active,
+                prepWaiting: status.frontend?.waiting,
+                weightsRestoring: status.weights?.restoring,
+                statusStale: status.transport?.status_stale,
+                statusAgeMs: status.transport?.status_age_ms,
+                admissionRefused: status.admission?.held_behind_refusal,
+                admissionSuspended: status.admission?.suspended,
+                admissionDraining: status.admission?.draining,
+                admissionRestoring: status.admission?.restoring,
+                stalledWaitMs: status.admission?.stalled_wait_ms,
+                deniedReservations: status.memory_governor?.denied_reservations,
+                growthAllowed: status.memory_governor?.growth_allowed,
+                kvRestoreFailures: status.disk?.kv_restore_failures,
+                kvCopyFailures: status.disk?.kv_copy_failures,
+                kvDemotionFailures: status.disk?.kv_demotion_failures,
+                kvPendingPages: status.disk?.kv_pending_pages,
+                volumeAvailableBytes: status.disk?.volume_available_bytes
             ),
             asleep: status.weights?.released ?? false,
             recovering: status.transport?.recovering ?? false,
@@ -709,7 +926,8 @@ final class Server {
                     LiveRequest(id: id, time: LiveRequest.time(of: taken.addingTimeInterval(-(request.age_ms ?? 0) / 1000)),
                                 input: request.prompt_tokens ?? 0,
                                 stage: LiveRequest.stage(phase: request.phase, read: request.prompt_processed ?? 0,
-                                                         written: request.generated_tokens ?? 0))
+                                                         written: request.generated_tokens ?? 0),
+                                maxOutput: request.max_new_tokens)
                 }
             },
             taken: status.active_requests == nil ? nil : taken
@@ -720,6 +938,7 @@ final class Server {
         struct Capabilities: Decodable { let max_context_tokens: Int? }
         struct Weights: Decodable {
             let released: Bool?
+            let restoring: Bool?
             let idle_release_seconds: Double?
             let restores: Int?
             let restore_failures: Int?
@@ -731,6 +950,9 @@ final class Server {
             let restarts: Int?
             let pending: Int?
             let pending_limit: Int?
+            /// Whether the answer to the status came from a snapshot older than the engine's own
+            /// state, as while a long prefill keeps the engine from answering.
+            let status_stale: Bool?
             /// How long before it answered the server took the snapshot it answered from: none
             /// where the engine answered then.
             let status_age_ms: Double?
@@ -748,6 +970,7 @@ final class Server {
             let prompt_tokens: Int?
             let prompt_processed: Int?
             let generated_tokens: Int?
+            let max_new_tokens: Int?
             let age_ms: Double?
         }
         struct Metrics: Decodable {
@@ -761,6 +984,8 @@ final class Server {
             let drafted_tokens: Int?
             let accepted_draft_tokens: Int?
             let draft_acceptance_rate: Double?
+            let capacity_failures: Int?
+            let metal_failures: Int?
         }
         struct Cache: Decodable {
             let reused_tokens: Int?
@@ -779,10 +1004,15 @@ final class Server {
             let written_last_day_bytes: Int64?
             let used_bytes: Int64?
             let capacity_bytes: Int64?
+            let volume_available_bytes: Int64?
             let persistent: Bool?
             let writes_gated: String?
             let write_behind: WriteBehind?
             let damage: Damage?
+            let kv_restore_failures: Int?
+            let kv_copy_failures: Int?
+            let kv_demotion_failures: Int?
+            let kv_pending_pages: Int?
         }
         struct MemoryPlan: Decodable {
             struct Budget: Decodable {
@@ -803,6 +1033,12 @@ final class Server {
             let waiting: Int?
             let waiting_memory: Int?
             let waiting_concurrency: Int?
+            let held_behind_refusal: Int?
+            let suspended: Int?
+            /// Whether the server is draining, as it stops.
+            let draining: Bool?
+            let restoring: Int?
+            let stalled_wait_ms: Double?
             let oldest_wait_ms: Double?
         }
         struct Loop: Decodable { let max_tick_ms: Double? }
@@ -811,6 +1047,8 @@ final class Server {
             let charged_bytes: Int64?
             let headroom_bytes: Int64?
             let host_available_bytes: Int64?
+            let denied_reservations: Int?
+            let growth_allowed: Bool?
             let accounts: [Account]?
             struct Account: Decodable {
                 let name: String?
@@ -824,9 +1062,77 @@ final class Server {
             let kv: KV?
             let cache: Cache?
         }
-        struct AneFfn: Decodable { let state: String?; let reason: String? }
-        struct WebSearch: Decodable { let enabled: Bool?; let engine: String? }
+        struct AneFfn: Decodable {
+            let state: String?
+            let reason: String?
+            let share: Double?
+            let ane_ms: Double?
+            let evaluations: Int?
+            let reruns: Int?
+        }
+        struct WebSearch: Decodable {
+            let enabled: Bool?
+            let engine: String?
+            let max_rounds: Int?
+            let results_per_query: Int?
+        }
         struct Console: Decodable { let dropped_lines: Int? }
+        /// The scheduler's own counts: what it reads and answers now, what queues for it, and
+        /// what waits for a prefix, for memory or for a mask.
+        struct Scheduler: Decodable {
+            let queued: Int?
+            let waiting_resources: Int?
+            let waiting_prefix: Int?
+            let waiting_mask: Int?
+            let prefilling: Int?
+            let decoding: Int?
+        }
+        /// The KV page pool: the pages active of those allocated, what they hold, and what the
+        /// cache of freed pages can give back.
+        struct KVPool: Decodable {
+            let pages_active: Int?
+            let pages_allocated: Int?
+            let active_bytes: Int64?
+            let reclaimable_bytes: Int64?
+        }
+        /// The state cache: its entries, those in use, what they hold, the evictions, the disk
+        /// hits, the offloads and those that failed.
+        struct StateCache: Decodable {
+            let entries: Int?
+            let in_use: Int?
+            let bytes: Int64?
+            let evictions: Int?
+            let disk_hits: Int?
+            let offloads: Int?
+            let offload_failures: Int?
+        }
+        /// The KV spill to the SSD. The status's `requests` there is the engine's own breakdown
+        /// of its requests by state — a dict within a dict — so the app does not decode it.
+        struct KvSpill: Decodable {
+            let spill_moves: Int?
+            let unspills: Int?
+        }
+        /// The streamed table's read errors.
+        struct StreamedTable: Decodable { let read_errors: Int? }
+        /// The GPU's own health, as the engine says it.
+        struct Metal: Decodable {
+            let healthy: Bool?
+            let failure_reason: String?
+        }
+        /// The tokenizer cache: its hits, misses, evictions, the tokens it reused and what it holds.
+        struct TokenizerCache: Decodable {
+            let hits: Int?
+            let misses: Int?
+            let evictions: Int?
+            let reused_tokens: Int?
+            let bytes: Int64?
+        }
+        /// The frontend's preparation: its capacity, what it prepares and what waits.
+        struct Frontend: Decodable {
+            let preparation_capacity: Int?
+            let active: Int?
+            let waiting: Int?
+        }
         let capabilities: Capabilities?
         let weights: Weights?
         let transport: Transport?
@@ -846,6 +1152,14 @@ final class Server {
         let ane_ffn: AneFfn?
         let web_search: WebSearch?
         let console: Console?
+        let scheduler: Scheduler?
+        let kv: KVPool?
+        let state: StateCache?
+        let kv_spill: KvSpill?
+        let streamed_table: StreamedTable?
+        let metal: Metal?
+        let tokenizer_cache: TokenizerCache?
+        let frontend: Frontend?
     }
 
     private struct ServedModel: Decodable {
@@ -890,6 +1204,17 @@ struct LiveRequest: Equatable, Identifiable {
     let time: String
     let input: Int
     let stage: Stage
+    /// What it generates per second, as the polls since its last say it; nil for its first poll,
+    /// and where it is not answering.
+    var rate: Double? = nil
+    /// The tokens it may generate, where its request says any.
+    var maxOutput: Int? = nil
+
+    /// The tokens it has written, where its stage says any.
+    var written: Int {
+        if case .answering(let written) = stage { return written }
+        return 0
+    }
 
     /// What a request in the engine's `phase` does, having read `read` tokens of its prompt and
     /// written `written`.
@@ -936,6 +1261,11 @@ struct ServedRequest: Equatable, Identifiable {
     var input: Int?
     /// How far it has got while it runs.
     var stage: LiveRequest.Stage
+    /// What it generates per second, as the statuses since its last say it; nil where it is not
+    /// answering, or none has it yet.
+    var rate: Double? = nil
+    /// The tokens it may generate, where a status says any.
+    var maxOutput: Int? = nil
     /// When it was so: as the line that said so came, or, at the earliest, as the snapshot of the
     /// status that said so was taken. A status taken no later says nothing of it.
     var seen = Date.distantPast
@@ -990,6 +1320,8 @@ struct ServedRequest: Equatable, Identifiable {
             if let request = live.first(where: { $0.id == requests[index].id }) {
                 requests[index].input = requests[index].input ?? request.input
                 requests[index].stage = request.stage
+                requests[index].rate = request.rate
+                requests[index].maxOutput = request.maxOutput
                 requests[index].seen = taken
             } else {
                 requests[index].gone = true
@@ -997,7 +1329,7 @@ struct ServedRequest: Equatable, Identifiable {
         }
         for request in live where !requests.contains(where: { $0.id == request.id }) {
             requests.append(ServedRequest(id: request.id, time: request.time, input: request.input, stage: request.stage,
-                                          seen: taken))
+                                          rate: request.rate, maxOutput: request.maxOutput, seen: taken))
         }
         return Array(requests.suffix(kept))
     }

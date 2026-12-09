@@ -935,11 +935,52 @@ struct ServerTests {
                                             contextBound: "model",
                                             deviceName: "test",
                                             gpuCores: 0,
-                                            physicalMemoryBytes: 34359738368),
+                                            physicalMemoryBytes: 34359738368,
+                                            prefilling: 0,
+                                            decoding: 0,
+                                            queued: 0,
+                                            waitingPrefix: 3,
+                                            waitingResources: 0,
+                                            waitingMask: 0,
+                                            kvPagesActive: 24,
+                                            kvPagesAllocated: 128,
+                                            kvActiveBytes: 262_144,
+                                            kvReclaimableBytes: 131_072,
+                                            stateEntries: 2,
+                                            stateInUse: 2,
+                                            stateBytes: 128,
+                                            stateEvictions: 0,
+                                            stateDiskHits: 1,
+                                            stateOffloads: 1,
+                                            stateOffloadFailures: 2,
+                                            spillMoves: 640,
+                                            spillUnspills: 0,
+                                            tableReadErrors: 0,
+                                            metalHealthy: true,
+                                            metalFailure: "",
+                                            capacityFailures: 0,
+                                            metalFailures: 0,
+                                            aneShare: 0.235,
+                                            aneMs: 10_752.5,
+                                            aneEvaluations: 768,
+                                            aneReruns: 1,
+                                            weightsRestoring: false,
+                                            admissionRefused: 4,
+                                            admissionSuspended: 1,
+                                            admissionDraining: true,
+                                            admissionRestoring: 1,
+                                            stalledWaitMs: 0,
+                                            deniedReservations: 0,
+                                            growthAllowed: true,
+                                            kvRestoreFailures: 0,
+                                            kvCopyFailures: 0,
+                                            kvDemotionFailures: 0,
+                                            kvPendingPages: 0,
+                                            volumeAvailableBytes: 46_170_898_432),
                                         asleep: false,
-                                        live: [LiveRequest(id: 7, time: LiveRequest.time(of: now - 1.5005), input: 4096, stage: .reading(2048)),
+                                        live: [LiveRequest(id: 7, time: LiveRequest.time(of: now - 1.5005), input: 4096, stage: .reading(2048), maxOutput: 256),
                                                LiveRequest(id: 9, time: LiveRequest.time(of: now - 2.25025), input: 512,
-                                                           stage: .answering(40))],
+                                                           stage: .answering(40), maxOutput: 128)],
                                         taken: now))
         let busy = Server.report(Data(#"{"requests": {"completed": 5}, "metrics": {"decode_tokens_per_second": 71.5, "prefill_tokens_per_second": 900, "ttft_ms": {"p50": 120}}, "weights": {"released": true}}"#.utf8))
         #expect(busy == Server.Report(activity: Server.Activity(served: 5, generation: 71.5, reading: 900, firstToken: .milliseconds(120)),
@@ -958,31 +999,47 @@ struct ServerTests {
     }
 
     /// What the Dashboard reads of the status beyond the Activity: the instance's health, the
-    /// admission queue, the counts, the cache and the SSD's, the memory ledger's accounts, and
-    /// what the server serves. A status that says none of it leaves the Dashboard empty, and the
-    /// zero percentiles the golden has map to none.
+    /// admission queue, the counts, the cache and the SSD's, the memory ledger's accounts, the
+    /// engine's own work and pools, and what the server serves. A status that says none of it
+    /// leaves the Dashboard empty, and the zero percentiles the golden has map to none.
     @Test func readsTheDashboard() throws {
         let status = Data(#"""
             {"thermal_state": "serious", "memory_pressure": "warning",
-             "transport": {"stopped": true, "error": "the engine failed six times", "restarts": 6, "pending": 3, "pending_limit": 32},
-             "admission": {"waiting": 4, "waiting_memory": 2, "waiting_concurrency": 1, "oldest_wait_ms": 1500},
+             "transport": {"stopped": true, "error": "the engine failed six times", "restarts": 6, "pending": 3, "pending_limit": 32,
+                           "status_stale": true, "status_age_ms": 3000},
+             "admission": {"waiting": 4, "waiting_memory": 2, "waiting_concurrency": 1, "oldest_wait_ms": 1500,
+                           "held_behind_refusal": 1, "suspended": 1, "draining": true, "restoring": 2, "stalled_wait_ms": 800},
              "loop": {"max_tick_ms": 250.5},
              "console": {"dropped_lines": 2},
-             "weights": {"idle_release_seconds": 900, "restores": 1, "restore_failures": 0},
+             "weights": {"idle_release_seconds": 900, "restores": 1, "restore_failures": 0, "restoring": true},
              "metrics": {"ttft_ms": {"p50": 300, "p95": 4200}, "itl_ms": {"p50": 12.5, "p95": 40},
-                         "drafted_tokens": 10, "accepted_draft_tokens": 6, "draft_acceptance_rate": 0.6},
+                         "drafted_tokens": 10, "accepted_draft_tokens": 6, "draft_acceptance_rate": 0.6,
+                         "capacity_failures": 1, "metal_failures": 2},
              "requests": {"submitted": 9, "cancelled": 1, "timed_out": 2, "failed": 3},
              "cache": {"token_hit_rate": 0.75, "hit_rate": 0.5, "prompt_tokens": 1000, "reused_disk_tokens": 200},
              "disk": {"read_bytes": 5000, "written_last_hour_bytes": 6000, "written_last_day_bytes": 7000,
                       "used_bytes": 8000, "capacity_bytes": 9000, "persistent": false, "writes_gated": "closed",
-                      "write_behind": {"waiting": 2, "durable": 3}, "damage": {"checksum_failures": 1}},
+                      "write_behind": {"waiting": 2, "durable": 3}, "damage": {"checksum_failures": 1},
+                      "kv_restore_failures": 1, "kv_copy_failures": 0, "kv_demotion_failures": 1, "kv_pending_pages": 3,
+                      "volume_available_bytes": 999000},
              "memory_actual": {"current_bytes": 1024, "peak_bytes": 2048},
              "memory_governor": {"limit_bytes": 3072, "charged_bytes": 1024, "headroom_bytes": 2048, "host_available_bytes": 4096,
+                                 "denied_reservations": 2, "growth_allowed": false,
                                  "accounts": [{"name": "kv", "current_bytes": 10, "cap_bytes": 20},
                                               {"name": "state_staging", "current_bytes": 5}]},
              "identity": {"kv": {"format": "int8"}, "cache": {"cached_states": "int8", "activations": "bf16"}},
-             "ane_ffn": {"state": "split", "reason": null},
-             "web_search": {"enabled": true, "engine": "bing"},
+             "ane_ffn": {"state": "split", "reason": null, "share": 0.6, "ane_ms": 1500.5, "evaluations": 300, "reruns": 1},
+             "web_search": {"enabled": true, "engine": "bing", "max_rounds": 3, "results_per_query": 5},
+             "scheduler": {"prefilling": 2, "decoding": 3, "queued": 1, "waiting_prefix": 1, "waiting_resources": 2, "waiting_mask": 0},
+             "kv": {"pages_active": 24, "pages_allocated": 128, "active_bytes": 262144, "reclaimable_bytes": 131072},
+             "state": {"entries": 10, "in_use": 3, "bytes": 4096, "evictions": 1, "disk_hits": 2, "offloads": 3, "offload_failures": 1},
+             "kv_spill": {"spill_moves": 5, "unspills": 2},
+             "streamed_table": {"read_errors": 1},
+             "metal": {"healthy": false, "failure_reason": "the GPU refused a command"},
+             "tokenizer_cache": {"hits": 100, "misses": 7, "evictions": 2, "reused_tokens": 5000, "bytes": 1234},
+             "frontend": {"preparation_capacity": 4, "active": 1, "waiting": 2},
+             "active_requests": [{"id": 11, "phase": "decode", "prompt_tokens": 100, "prompt_processed": 100,
+                                  "generated_tokens": 40, "max_new_tokens": 500, "age_ms": 2000}],
              "memory_plan": {"device": {"device_name": "Apple M4 Max", "gpu_core_count": 40, "physical_memory_bytes": 68719476736},
                              "budget": {"context_bounds": {"bound": "memory"}}}}
             """#.utf8)
@@ -991,13 +1048,18 @@ struct ServerTests {
         #expect(dashboard.pressure == "warning")
         #expect(dashboard.transportStopped == true && dashboard.transportError == "the engine failed six times")
         #expect(dashboard.restarts == 6 && dashboard.pending == 3 && dashboard.pendingLimit == 32)
+        #expect(dashboard.statusStale == true && dashboard.statusAgeMs == 3000)
         #expect(dashboard.admissionWaiting == 4 && dashboard.admissionMemory == 2 && dashboard.admissionConcurrency == 1)
         #expect(dashboard.oldestWaitMs == 1500)
+        #expect(dashboard.admissionRefused == 1 && dashboard.admissionSuspended == 1)
+        #expect(dashboard.admissionDraining == true && dashboard.admissionRestoring == 2 && dashboard.stalledWaitMs == 800)
         #expect(dashboard.loopMaxTickMs == 250.5)
         #expect(dashboard.droppedLines == 2)
         #expect(dashboard.idleReleaseSeconds == 900 && dashboard.restores == 1 && dashboard.restoreFailures == 0)
+        #expect(dashboard.weightsRestoring == true)
         #expect(dashboard.ttftP95 == 4200 && dashboard.itlP50 == 12.5 && dashboard.itlP95 == 40)
         #expect(dashboard.draftedTokens == 10 && dashboard.acceptedDraftTokens == 6 && dashboard.draftAcceptanceRate == 0.6)
+        #expect(dashboard.capacityFailures == 1 && dashboard.metalFailures == 2)
         #expect(dashboard.submitted == 9 && dashboard.cancelled == 1 && dashboard.timedOut == 2 && dashboard.failed == 3)
         #expect(dashboard.tokenHitRate == 0.75 && dashboard.requestHitRate == 0.5)
         #expect(dashboard.promptTokens == 1000 && dashboard.reusedDiskTokens == 200)
@@ -1006,23 +1068,89 @@ struct ServerTests {
         #expect(dashboard.diskPersistent == false && dashboard.writesGated == "closed")
         #expect(dashboard.writeBehindWaiting == 2 && dashboard.writeBehindDurable == 3)
         #expect(dashboard.checksumFailures == 1)
+        #expect(dashboard.kvRestoreFailures == 1 && dashboard.kvCopyFailures == 0 && dashboard.kvDemotionFailures == 1)
+        #expect(dashboard.kvPendingPages == 3 && dashboard.volumeAvailableBytes == 999_000)
         #expect(dashboard.peakBytes == 2048)
         #expect(dashboard.limitBytes == 3072 && dashboard.chargedBytes == 1024 && dashboard.headroomBytes == 2048)
         #expect(dashboard.hostAvailableBytes == 4096)
+        #expect(dashboard.deniedReservations == 2 && dashboard.growthAllowed == false)
         #expect(dashboard.accounts == [Server.Dashboard.Account(name: "kv", current: 10, cap: 20),
                                        Server.Dashboard.Account(name: "state_staging", current: 5, cap: nil)])
         #expect(dashboard.kvFormat == "int8" && dashboard.cachedStates == "int8" && dashboard.activations == "bf16")
         #expect(dashboard.aneState == "split" && dashboard.aneReason == nil)
+        #expect(dashboard.aneShare == 0.6 && dashboard.aneMs == 1500.5 && dashboard.aneEvaluations == 300 && dashboard.aneReruns == 1)
         #expect(dashboard.webSearchEnabled == true && dashboard.webSearchEngine == "bing")
+        #expect(dashboard.webSearchRounds == 3 && dashboard.webSearchResults == 5)
+        #expect(dashboard.prefilling == 2 && dashboard.decoding == 3 && dashboard.queued == 1)
+        #expect(dashboard.waitingPrefix == 1 && dashboard.waitingResources == 2 && dashboard.waitingMask == 0)
+        #expect(dashboard.kvPagesActive == 24 && dashboard.kvPagesAllocated == 128)
+        #expect(dashboard.kvActiveBytes == 262_144 && dashboard.kvReclaimableBytes == 131_072)
+        #expect(dashboard.stateEntries == 10 && dashboard.stateInUse == 3 && dashboard.stateBytes == 4096)
+        #expect(dashboard.stateEvictions == 1 && dashboard.stateDiskHits == 2)
+        #expect(dashboard.stateOffloads == 3 && dashboard.stateOffloadFailures == 1)
+        #expect(dashboard.spillMoves == 5 && dashboard.spillUnspills == 2)
+        #expect(dashboard.tableReadErrors == 1)
+        #expect(dashboard.metalHealthy == false && dashboard.metalFailure == "the GPU refused a command")
+        #expect(dashboard.tokenizerHits == 100 && dashboard.tokenizerMisses == 7 && dashboard.tokenizerEvictions == 2)
+        #expect(dashboard.tokenizerReusedTokens == 5000 && dashboard.tokenizerBytes == 1234)
+        #expect(dashboard.prepCapacity == 4 && dashboard.prepActive == 1 && dashboard.prepWaiting == 2)
         #expect(dashboard.contextBound == "memory")
         #expect(dashboard.deviceName == "Apple M4 Max" && dashboard.gpuCores == 40
                 && dashboard.physicalMemoryBytes == 68719476736)
+        // A running request's own figures: what it may generate, and the rate the polls have none
+        // of yet — a status alone says nothing of rates.
+        let report = try #require(Server.report(status))
+        #expect(report.live.first?.maxOutput == 500 && report.live.first?.written == 40 && report.live.first?.rate == nil)
         // A status that says none of it leaves the Dashboard empty.
         #expect(Server.report(Data("{}".utf8))?.dashboard == Server.Dashboard())
         // The Activity's own figures, where the status has them.
-        let activity = try #require(Server.report(status))
-        #expect(activity.activity.firstToken == .milliseconds(300))
-        #expect(activity.activity.served == 0 && activity.activity.running == 0)
+        #expect(report.activity.firstToken == .milliseconds(300))
+        #expect(report.activity.served == 0 && report.activity.running == 1)
+    }
+
+    /// The Dashboard's trends: one sample a poll, the rates the deltas of two polls say, a
+    /// counter that went back — a restart — saying none, and the window's average over the polls
+    /// that had one. Each request's own rate says what it generated per second since the last poll
+    /// saw it, and a request gone forgets its count.
+    @Test func takesTheTrendHistory() throws {
+        let start = Date(timeIntervalSince1970: 1_000)
+        func at(_ seconds: Double) -> Date { start + seconds }
+        func activity(_ generated: Int, _ read: Int) -> Server.Activity {
+            Server.Activity(generated: generated, read: read, memory: 1024)
+        }
+        let first = Server.sample(nil, activity(100, 1000), at: at(0))
+        #expect(first.decodeRate == nil && first.prefillRate == nil && first.memory == 1024)
+        let second = Server.sample(first, activity(150, 1400), at: at(2))
+        #expect(second.decodeRate == 25 && second.prefillRate == 200)
+        // A counter that went back is a restart: no rate that poll, and the counts go on.
+        let third = Server.sample(second, activity(10, 20), at: at(4))
+        #expect(third.decodeRate == nil && third.prefillRate == nil && third.generated == 10)
+        let fourth = Server.sample(third, activity(30, 60), at: at(6))
+        #expect(fourth.decodeRate == 10 && fourth.prefillRate == 20)
+        // The window: the average of the latest polls that had a rate, none where none did.
+        let samples = [first, second, third, fourth]
+        #expect(Server.windowRate(samples, 2) { $0.decodeRate } == 10)
+        #expect(Server.windowRate(samples, 3) { $0.decodeRate } == 17.5)
+        #expect(Server.windowRate(samples, 15) { $0.decodeRate } == 17.5)
+        #expect(Server.windowRate([first], 15) { $0.decodeRate } == nil)
+        #expect(Server.rate(5, over: 0) == nil)
+        // Each request's own rate, and the counts the next poll reads against.
+        let live = [LiveRequest(id: 1, time: "12:00:00", input: 10, stage: .answering(40)),
+                    LiveRequest(id: 2, time: "12:00:00", input: 10, stage: .answering(10))]
+        let (rates, counts) = Server.advance([:], with: live, at: at(0))
+        #expect(rates.isEmpty && counts[1]?.count == 40 && counts[2]?.count == 10)
+        let (more, next) = Server.advance(counts, with: [LiveRequest(id: 1, time: "12:00:00", input: 10, stage: .answering(80)),
+                                                         LiveRequest(id: 2, time: "12:00:00", input: 10, stage: .answering(11))],
+                                           at: at(2))
+        #expect(more[1] == 20 && more[2] == 0.5)
+        // A request gone leaves the counts, and the one that stays goes on.
+        let (gone, kept) = Server.advance(next, with: [LiveRequest(id: 2, time: "12:00:00", input: 10, stage: .answering(12))],
+                                          at: at(4))
+        #expect(gone[2] == 0.5 && kept.count == 1 && kept[2]?.count == 12)
+        // A request whose count went back restarted: no rate this poll.
+        let (restarted, _) = Server.advance(kept, with: [LiveRequest(id: 2, time: "12:00:00", input: 10, stage: .answering(2))],
+                                            at: at(6))
+        #expect(restarted[2] == nil)
     }
 
     /// What a running request does, as the engine's phase gives it, and when it came; one without
