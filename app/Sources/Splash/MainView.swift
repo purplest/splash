@@ -384,20 +384,27 @@ struct Light: View {
 }
 
 /// A figure of the engine's: its value large, its unit beside it, what it is under it; a dash
-/// before there is one. The value changes in place.
+/// before there is one. The value changes in place. A `dot` stands before the value where the
+/// figure's state has a colour (`Trend` says which), and a `tint` gives a value that says
+/// something is wrong its own colour.
 struct Figure: View {
     let value: String?
     var unit: String?
     let caption: String
     var compact = false
+    var dot: Color? = nil
+    var tint: Color? = nil
     var help = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
+                if let dot {
+                    Circle().fill(dot).frame(width: 7, height: 7).offset(y: -2)
+                }
                 Text(value ?? "–")
                     .font(.system(size: compact ? 15 : 22, weight: .medium))
-                    .foregroundStyle(value == nil ? .tertiary : .primary)
+                    .foregroundStyle(value == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(tint ?? .primary))
                     .monospacedDigit()
                     // In place: a rolling or fading figure is redrawn on the CPU in every frame
                     // of its animation, some 35 frames a poll.
