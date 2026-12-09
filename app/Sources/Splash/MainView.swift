@@ -72,6 +72,7 @@ struct MainView: View {
             switch state.section {
             case .server: ServerView()
             case .chat: ChatScreen()
+            case .dashboard: DashboardView()
             }
         }
     }
@@ -122,6 +123,7 @@ struct SectionSwitch: View {
     var body: some View {
         Segments(selected: state.section, height: 28, pick: { state.section = $0 }, segments: [
             .init(title: "Chat", value: .chat, help: "Chat with the model that runs (⌘2)"),
+            .init(title: "Dashboard", value: .dashboard, help: "Watch the server that runs (⌘3)"),
         ])
     }
 }

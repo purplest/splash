@@ -84,6 +84,9 @@ struct SplashCommands: Commands {
             Button("Chat") { inWindow { state.section = .chat } }
                 .keyboardShortcut("2")
                 .disabled(!state.available)
+            Button("Dashboard") { inWindow { state.section = .dashboard } }
+                .keyboardShortcut("3")
+                .disabled(!state.available)
         }
         CommandGroup(replacing: .help) {
             Button("Show Server Log") { Self.open(state.server.log) }
