@@ -127,6 +127,9 @@ final class Server {
     private(set) var reasoning: Reasoning?
     /// Once ready: the work the server reports, as its status gives it.
     private(set) var activity = Activity()
+    /// Once ready: what the Dashboard screen shows of the instance beyond `activity`, as its status
+    /// gives it.
+    private(set) var dashboard = Dashboard()
     /// Once ready: what the server does.
     var serving: Serving { recovering ? .recovering : asleep ? .sleeping : .running }
     /// Whether the model answers a request now: ready, and not recovering.
@@ -166,6 +169,101 @@ final class Server {
         var read = 0
         var cached = 0
         var memory: Int64?
+    }
+
+    /// What the Dashboard screen shows of the instance beyond `Activity`: its health as macOS and
+    /// the engine see it, the requests' counts and the admission queue, the cache and the SSD's,
+    /// the memory ledger, and what the server serves. Every figure is nil where the status says
+    /// none, and the screen shows a dash for those.
+    struct Dashboard: Equatable {
+        /// `thermal_state`: `nominal`, `fair`, `serious` or `critical`.
+        var thermal: String? = nil
+        /// `memory_pressure`: `normal`, `warning` or `critical`.
+        var pressure: String? = nil
+        /// The engine's transport: stopped restarting for good, why, how often it restarted, and
+        /// its queue of requests at its limit.
+        var transportStopped: Bool? = nil
+        var transportError: String? = nil
+        var restarts: Int? = nil
+        var pending: Int? = nil
+        var pendingLimit: Int? = nil
+        /// The requests waiting for admission: all, for memory, for a lane, the oldest's wait.
+        var admissionWaiting: Int? = nil
+        var admissionMemory: Int? = nil
+        var admissionConcurrency: Int? = nil
+        var oldestWaitMs: Double? = nil
+        /// The engine loop's longest whole step, in milliseconds.
+        var loopMaxTickMs: Double? = nil
+        /// Console lines dropped since the server started.
+        var droppedLines: Int? = nil
+        /// The weights' idle release: after how long, the restores it took, and the restores that
+        /// gave up for want of memory.
+        var idleReleaseSeconds: Double? = nil
+        var restores: Int? = nil
+        var restoreFailures: Int? = nil
+        /// Time to a first token's 95th percentile, and between two of a request's tokens' 50th
+        /// and 95th, in milliseconds.
+        var ttftP95: Double? = nil
+        var itlP50: Double? = nil
+        var itlP95: Double? = nil
+        /// Drafting since engine start: the tokens drafted, those accepted, and the accepted
+        /// share of them.
+        var draftedTokens: Int? = nil
+        var acceptedDraftTokens: Int? = nil
+        var draftAcceptanceRate: Double? = nil
+        /// The requests' counts besides the completed, which `Activity.served` is.
+        var submitted: Int? = nil
+        var cancelled: Int? = nil
+        var timedOut: Int? = nil
+        var failed: Int? = nil
+        /// The cache's rates and tokens besides the reused, which `Activity.cached` is.
+        var tokenHitRate: Double? = nil
+        var requestHitRate: Double? = nil
+        var promptTokens: Int? = nil
+        var reusedDiskTokens: Int? = nil
+        /// The SSD cache: read, written this hour and this day, used of its capacity, whether it
+        /// persists, whether its writes are gated, the write-behind queue, and the copies whose
+        /// checksums failed.
+        var diskReadBytes: Int64? = nil
+        var diskWrittenLastHour: Int64? = nil
+        var diskWrittenLastDay: Int64? = nil
+        var diskUsedBytes: Int64? = nil
+        var diskCapacityBytes: Int64? = nil
+        var diskPersistent: Bool? = nil
+        var writesGated: String? = nil
+        var writeBehindWaiting: Int? = nil
+        var writeBehindDurable: Int? = nil
+        var checksumFailures: Int? = nil
+        /// The engine's memory beyond what it holds now, which `Activity.memory` is: its peak, the
+        /// ledger's limit, charge and headroom, what the host has free, and each account.
+        var peakBytes: Int64? = nil
+        var limitBytes: Int64? = nil
+        var chargedBytes: Int64? = nil
+        var headroomBytes: Int64? = nil
+        var hostAvailableBytes: Int64? = nil
+        var accounts: [Account] = []
+        /// What the server serves: the KV format, the precisions the cached states and the
+        /// activations run at, the Neural Engine split's state and why, web search's switch and
+        /// engine, what bounds the context, and the Mac.
+        var kvFormat: String? = nil
+        var cachedStates: String? = nil
+        var activations: String? = nil
+        var aneState: String? = nil
+        var aneReason: String? = nil
+        var webSearchEnabled: Bool? = nil
+        var webSearchEngine: String? = nil
+        var contextBound: String? = nil
+        var deviceName: String? = nil
+        var gpuCores: Int? = nil
+        var physicalMemoryBytes: Int64? = nil
+
+        /// One account of the engine's memory ledger: its name, what it holds and its cap.
+        struct Account: Equatable, Identifiable {
+            var id: String { name }
+            var name: String
+            var current: Int64? = nil
+            var cap: Int64? = nil
+        }
     }
 
     /// What a reasoning effort does to the served model, as `/v1/models` reports it from its
@@ -478,6 +576,7 @@ final class Server {
         asleep = report.asleep
         recovering = report.recovering
         activity = report.activity
+        dashboard = report.dashboard
         requests = ServedRequest.taking(report.live, taken: report.taken, into: requests)
         // A relaunched engine may serve less context than the first did.
         if let served = report.context { context = served }
@@ -497,6 +596,8 @@ final class Server {
     /// while idle, and whether it is starting a failed engine again.
     struct Report: Equatable {
         var activity: Activity
+        /// What the Dashboard screen shows beyond `activity` (`Dashboard`).
+        var dashboard: Dashboard = Dashboard()
         var asleep: Bool
         var recovering = false
         /// The tokens of context the server serves now.
@@ -530,6 +631,67 @@ final class Server {
                 cached: status.cache?.reused_tokens ?? 0,
                 memory: status.memory_actual?.current_bytes
             ),
+            dashboard: Dashboard(
+                thermal: status.thermal_state,
+                pressure: status.memory_pressure,
+                transportStopped: status.transport?.stopped,
+                transportError: status.transport?.error,
+                restarts: status.transport?.restarts,
+                pending: status.transport?.pending,
+                pendingLimit: status.transport?.pending_limit,
+                admissionWaiting: status.admission?.waiting,
+                admissionMemory: status.admission?.waiting_memory,
+                admissionConcurrency: status.admission?.waiting_concurrency,
+                oldestWaitMs: status.admission?.oldest_wait_ms,
+                loopMaxTickMs: status.loop?.max_tick_ms,
+                droppedLines: status.console?.dropped_lines,
+                idleReleaseSeconds: status.weights?.idle_release_seconds,
+                restores: status.weights?.restores,
+                restoreFailures: status.weights?.restore_failures,
+                ttftP95: status.metrics?.ttft_ms?.p95.flatMap { $0 > 0 ? $0 : nil },
+                itlP50: status.metrics?.itl_ms?.p50.flatMap { $0 > 0 ? $0 : nil },
+                itlP95: status.metrics?.itl_ms?.p95.flatMap { $0 > 0 ? $0 : nil },
+                draftedTokens: status.metrics?.drafted_tokens,
+                acceptedDraftTokens: status.metrics?.accepted_draft_tokens,
+                draftAcceptanceRate: status.metrics?.draft_acceptance_rate,
+                submitted: status.requests?.submitted,
+                cancelled: status.requests?.cancelled,
+                timedOut: status.requests?.timed_out,
+                failed: status.requests?.failed,
+                tokenHitRate: status.cache?.token_hit_rate,
+                requestHitRate: status.cache?.hit_rate,
+                promptTokens: status.cache?.prompt_tokens,
+                reusedDiskTokens: status.cache?.reused_disk_tokens,
+                diskReadBytes: status.disk?.read_bytes,
+                diskWrittenLastHour: status.disk?.written_last_hour_bytes,
+                diskWrittenLastDay: status.disk?.written_last_day_bytes,
+                diskUsedBytes: status.disk?.used_bytes,
+                diskCapacityBytes: status.disk?.capacity_bytes,
+                diskPersistent: status.disk?.persistent,
+                writesGated: status.disk?.writes_gated,
+                writeBehindWaiting: status.disk?.write_behind?.waiting,
+                writeBehindDurable: status.disk?.write_behind?.durable,
+                checksumFailures: status.disk?.damage?.checksum_failures,
+                peakBytes: status.memory_actual?.peak_bytes,
+                limitBytes: status.memory_governor?.limit_bytes,
+                chargedBytes: status.memory_governor?.charged_bytes,
+                headroomBytes: status.memory_governor?.headroom_bytes,
+                hostAvailableBytes: status.memory_governor?.host_available_bytes,
+                accounts: (status.memory_governor?.accounts ?? []).compactMap { account in
+                    account.name.map { Dashboard.Account(name: $0, current: account.current_bytes, cap: account.cap_bytes) }
+                },
+                kvFormat: status.identity?.kv?.format,
+                cachedStates: status.identity?.cache?.cached_states,
+                activations: status.identity?.cache?.activations,
+                aneState: status.ane_ffn?.state,
+                aneReason: status.ane_ffn?.reason,
+                webSearchEnabled: status.web_search?.enabled,
+                webSearchEngine: status.web_search?.engine,
+                contextBound: status.memory_plan?.budget?.context_bounds?.bound,
+                deviceName: status.memory_plan?.device?.device_name,
+                gpuCores: status.memory_plan?.device?.gpu_core_count,
+                physicalMemoryBytes: status.memory_plan?.device?.physical_memory_bytes
+            ),
             asleep: status.weights?.released ?? false,
             recovering: status.transport?.recovering ?? false,
             context: status.capabilities?.max_context_tokens,
@@ -556,14 +718,30 @@ final class Server {
 
     private struct Status: Decodable {
         struct Capabilities: Decodable { let max_context_tokens: Int? }
-        struct Weights: Decodable { let released: Bool? }
+        struct Weights: Decodable {
+            let released: Bool?
+            let idle_release_seconds: Double?
+            let restores: Int?
+            let restore_failures: Int?
+        }
         struct Transport: Decodable {
             let recovering: Bool?
+            let stopped: Bool?
+            let error: String?
+            let restarts: Int?
+            let pending: Int?
+            let pending_limit: Int?
             /// How long before it answered the server took the snapshot it answered from: none
             /// where the engine answered then.
             let status_age_ms: Double?
         }
-        struct Requests: Decodable { let completed: Int? }
+        struct Requests: Decodable {
+            let completed: Int?
+            let submitted: Int?
+            let cancelled: Int?
+            let timed_out: Int?
+            let failed: Int?
+        }
         struct Request: Decodable {
             let id: Int?
             let phase: String?
@@ -573,23 +751,82 @@ final class Server {
             let age_ms: Double?
         }
         struct Metrics: Decodable {
-            struct Percentiles: Decodable { let p50: Double? }
+            struct Percentiles: Decodable { let p50: Double?; let p95: Double? }
             let decode_tokens_per_second: Double?
             let prefill_tokens_per_second: Double?
             let ttft_ms: Percentiles?
+            let itl_ms: Percentiles?
             let decode_output_tokens: Int?
             let prefill_input_tokens: Int?
+            let drafted_tokens: Int?
+            let accepted_draft_tokens: Int?
+            let draft_acceptance_rate: Double?
         }
-        struct Cache: Decodable { let reused_tokens: Int? }
-        struct Memory: Decodable { let current_bytes: Int64? }
-        struct Disk: Decodable { let off_reason: String? }
+        struct Cache: Decodable {
+            let reused_tokens: Int?
+            let prompt_tokens: Int?
+            let reused_disk_tokens: Int?
+            let token_hit_rate: Double?
+            let hit_rate: Double?
+        }
+        struct Memory: Decodable { let current_bytes: Int64?; let peak_bytes: Int64? }
+        struct Disk: Decodable {
+            struct WriteBehind: Decodable { let waiting: Int?; let durable: Int? }
+            struct Damage: Decodable { let checksum_failures: Int? }
+            let off_reason: String?
+            let read_bytes: Int64?
+            let written_last_hour_bytes: Int64?
+            let written_last_day_bytes: Int64?
+            let used_bytes: Int64?
+            let capacity_bytes: Int64?
+            let persistent: Bool?
+            let writes_gated: String?
+            let write_behind: WriteBehind?
+            let damage: Damage?
+        }
         struct MemoryPlan: Decodable {
             struct Budget: Decodable {
                 let maximum_batch_width: Int?
                 let default_lanes_context_tokens: Int?
+                let context_bounds: ContextBounds?
+            }
+            struct ContextBounds: Decodable { let bound: String? }
+            struct Device: Decodable {
+                let device_name: String?
+                let gpu_core_count: Int?
+                let physical_memory_bytes: Int64?
             }
             let budget: Budget?
+            let device: Device?
         }
+        struct Admission: Decodable {
+            let waiting: Int?
+            let waiting_memory: Int?
+            let waiting_concurrency: Int?
+            let oldest_wait_ms: Double?
+        }
+        struct Loop: Decodable { let max_tick_ms: Double? }
+        struct Governor: Decodable {
+            let limit_bytes: Int64?
+            let charged_bytes: Int64?
+            let headroom_bytes: Int64?
+            let host_available_bytes: Int64?
+            let accounts: [Account]?
+            struct Account: Decodable {
+                let name: String?
+                let current_bytes: Int64?
+                let cap_bytes: Int64?
+            }
+        }
+        struct Identity: Decodable {
+            struct KV: Decodable { let format: String? }
+            struct Cache: Decodable { let cached_states: String?; let activations: String? }
+            let kv: KV?
+            let cache: Cache?
+        }
+        struct AneFfn: Decodable { let state: String?; let reason: String? }
+        struct WebSearch: Decodable { let enabled: Bool?; let engine: String? }
+        struct Console: Decodable { let dropped_lines: Int? }
         let capabilities: Capabilities?
         let weights: Weights?
         let transport: Transport?
@@ -600,6 +837,15 @@ final class Server {
         let memory_plan: MemoryPlan?
         let memory_actual: Memory?
         let disk: Disk?
+        let admission: Admission?
+        let loop: Loop?
+        let memory_governor: Governor?
+        let identity: Identity?
+        let thermal_state: String?
+        let memory_pressure: String?
+        let ane_ffn: AneFfn?
+        let web_search: WebSearch?
+        let console: Console?
     }
 
     private struct ServedModel: Decodable {

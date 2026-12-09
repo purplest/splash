@@ -888,6 +888,54 @@ struct ServerTests {
         let report = try #require(Server.report(try Data(contentsOf: golden), at: now))
         #expect(report == Server.Report(activity: Server.Activity(served: 2, running: 2, generated: 32, read: 4096, cached: 64,
                                                                   memory: 4_294_967_296),
+                                        dashboard: Server.Dashboard(
+                                            thermal: "fair",
+                                            pressure: "normal",
+                                            admissionWaiting: 3,
+                                            admissionMemory: 2,
+                                            admissionConcurrency: 1,
+                                            oldestWaitMs: 1250,
+                                            loopMaxTickMs: 1843.25,
+                                            idleReleaseSeconds: 600,
+                                            restores: 2,
+                                            restoreFailures: 1,
+                                            draftedTokens: 28,
+                                            acceptedDraftTokens: 20,
+                                            draftAcceptanceRate: 0.7142857143,
+                                            submitted: 3,
+                                            cancelled: 0,
+                                            timedOut: 1,
+                                            failed: 0,
+                                            tokenHitRate: 0.25,
+                                            requestHitRate: 0.3333333333,
+                                            promptTokens: 256,
+                                            reusedDiskTokens: 32,
+                                            diskReadBytes: 12345,
+                                            diskWrittenLastHour: 16384,
+                                            diskWrittenLastDay: 65536,
+                                            diskUsedBytes: 4096,
+                                            diskCapacityBytes: 34359738368,
+                                            diskPersistent: true,
+                                            writesGated: "budget",
+                                            writeBehindWaiting: 1,
+                                            writeBehindDurable: 5,
+                                            checksumFailures: 0,
+                                            peakBytes: 4294967296,
+                                            limitBytes: 24696061952,
+                                            chargedBytes: 4294967296,
+                                            headroomBytes: 20401094656,
+                                            hostAvailableBytes: 8589934592,
+                                            accounts: [Server.Dashboard.Account(name: "kv", current: 524288, cap: 1048576),
+                                                       Server.Dashboard.Account(name: "experts", current: 805306368, cap: 1073741824)],
+                                            kvFormat: "int8",
+                                            cachedStates: "int8",
+                                            activations: "auto",
+                                            aneState: "stopped",
+                                            aneReason: "an evaluation did not complete within 2 s",
+                                            contextBound: "model",
+                                            deviceName: "test",
+                                            gpuCores: 0,
+                                            physicalMemoryBytes: 34359738368),
                                         asleep: false,
                                         live: [LiveRequest(id: 7, time: LiveRequest.time(of: now - 1.5005), input: 4096, stage: .reading(2048)),
                                                LiveRequest(id: 9, time: LiveRequest.time(of: now - 2.25025), input: 512,
@@ -907,6 +955,74 @@ struct ServerTests {
         #expect(report.lanesCost == nil)
         let lanes = Server.report(Data(#"{"capabilities": {"max_context_tokens": 180224}, "memory_plan": {"maximum_context_tokens": 196608, "budget": {"maximum_batch_width": 8, "default_lanes_context_tokens": 262144}}}"#.utf8))
         #expect(lanes?.lanesCost == Server.LanesCost(lanes: 8, context: 180224, defaultContext: 262144))
+    }
+
+    /// What the Dashboard reads of the status beyond the Activity: the instance's health, the
+    /// admission queue, the counts, the cache and the SSD's, the memory ledger's accounts, and
+    /// what the server serves. A status that says none of it leaves the Dashboard empty, and the
+    /// zero percentiles the golden has map to none.
+    @Test func readsTheDashboard() throws {
+        let status = Data(#"""
+            {"thermal_state": "serious", "memory_pressure": "warning",
+             "transport": {"stopped": true, "error": "the engine failed six times", "restarts": 6, "pending": 3, "pending_limit": 32},
+             "admission": {"waiting": 4, "waiting_memory": 2, "waiting_concurrency": 1, "oldest_wait_ms": 1500},
+             "loop": {"max_tick_ms": 250.5},
+             "console": {"dropped_lines": 2},
+             "weights": {"idle_release_seconds": 900, "restores": 1, "restore_failures": 0},
+             "metrics": {"ttft_ms": {"p50": 300, "p95": 4200}, "itl_ms": {"p50": 12.5, "p95": 40},
+                         "drafted_tokens": 10, "accepted_draft_tokens": 6, "draft_acceptance_rate": 0.6},
+             "requests": {"submitted": 9, "cancelled": 1, "timed_out": 2, "failed": 3},
+             "cache": {"token_hit_rate": 0.75, "hit_rate": 0.5, "prompt_tokens": 1000, "reused_disk_tokens": 200},
+             "disk": {"read_bytes": 5000, "written_last_hour_bytes": 6000, "written_last_day_bytes": 7000,
+                      "used_bytes": 8000, "capacity_bytes": 9000, "persistent": false, "writes_gated": "closed",
+                      "write_behind": {"waiting": 2, "durable": 3}, "damage": {"checksum_failures": 1}},
+             "memory_actual": {"current_bytes": 1024, "peak_bytes": 2048},
+             "memory_governor": {"limit_bytes": 3072, "charged_bytes": 1024, "headroom_bytes": 2048, "host_available_bytes": 4096,
+                                 "accounts": [{"name": "kv", "current_bytes": 10, "cap_bytes": 20},
+                                              {"name": "state_staging", "current_bytes": 5}]},
+             "identity": {"kv": {"format": "int8"}, "cache": {"cached_states": "int8", "activations": "bf16"}},
+             "ane_ffn": {"state": "split", "reason": null},
+             "web_search": {"enabled": true, "engine": "bing"},
+             "memory_plan": {"device": {"device_name": "Apple M4 Max", "gpu_core_count": 40, "physical_memory_bytes": 68719476736},
+                             "budget": {"context_bounds": {"bound": "memory"}}}}
+            """#.utf8)
+        let dashboard = try #require(Server.report(status)?.dashboard)
+        #expect(dashboard.thermal == "serious")
+        #expect(dashboard.pressure == "warning")
+        #expect(dashboard.transportStopped == true && dashboard.transportError == "the engine failed six times")
+        #expect(dashboard.restarts == 6 && dashboard.pending == 3 && dashboard.pendingLimit == 32)
+        #expect(dashboard.admissionWaiting == 4 && dashboard.admissionMemory == 2 && dashboard.admissionConcurrency == 1)
+        #expect(dashboard.oldestWaitMs == 1500)
+        #expect(dashboard.loopMaxTickMs == 250.5)
+        #expect(dashboard.droppedLines == 2)
+        #expect(dashboard.idleReleaseSeconds == 900 && dashboard.restores == 1 && dashboard.restoreFailures == 0)
+        #expect(dashboard.ttftP95 == 4200 && dashboard.itlP50 == 12.5 && dashboard.itlP95 == 40)
+        #expect(dashboard.draftedTokens == 10 && dashboard.acceptedDraftTokens == 6 && dashboard.draftAcceptanceRate == 0.6)
+        #expect(dashboard.submitted == 9 && dashboard.cancelled == 1 && dashboard.timedOut == 2 && dashboard.failed == 3)
+        #expect(dashboard.tokenHitRate == 0.75 && dashboard.requestHitRate == 0.5)
+        #expect(dashboard.promptTokens == 1000 && dashboard.reusedDiskTokens == 200)
+        #expect(dashboard.diskReadBytes == 5000 && dashboard.diskWrittenLastHour == 6000 && dashboard.diskWrittenLastDay == 7000)
+        #expect(dashboard.diskUsedBytes == 8000 && dashboard.diskCapacityBytes == 9000)
+        #expect(dashboard.diskPersistent == false && dashboard.writesGated == "closed")
+        #expect(dashboard.writeBehindWaiting == 2 && dashboard.writeBehindDurable == 3)
+        #expect(dashboard.checksumFailures == 1)
+        #expect(dashboard.peakBytes == 2048)
+        #expect(dashboard.limitBytes == 3072 && dashboard.chargedBytes == 1024 && dashboard.headroomBytes == 2048)
+        #expect(dashboard.hostAvailableBytes == 4096)
+        #expect(dashboard.accounts == [Server.Dashboard.Account(name: "kv", current: 10, cap: 20),
+                                       Server.Dashboard.Account(name: "state_staging", current: 5, cap: nil)])
+        #expect(dashboard.kvFormat == "int8" && dashboard.cachedStates == "int8" && dashboard.activations == "bf16")
+        #expect(dashboard.aneState == "split" && dashboard.aneReason == nil)
+        #expect(dashboard.webSearchEnabled == true && dashboard.webSearchEngine == "bing")
+        #expect(dashboard.contextBound == "memory")
+        #expect(dashboard.deviceName == "Apple M4 Max" && dashboard.gpuCores == 40
+                && dashboard.physicalMemoryBytes == 68719476736)
+        // A status that says none of it leaves the Dashboard empty.
+        #expect(Server.report(Data("{}".utf8))?.dashboard == Server.Dashboard())
+        // The Activity's own figures, where the status has them.
+        let activity = try #require(Server.report(status))
+        #expect(activity.activity.firstToken == .milliseconds(300))
+        #expect(activity.activity.served == 0 && activity.activity.running == 0)
     }
 
     /// What a running request does, as the engine's phase gives it, and when it came; one without
