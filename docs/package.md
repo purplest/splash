@@ -157,15 +157,22 @@ where the engine suspends it, until the line that ends it, which names it by
 the same id, or a status no longer has it; a run whose engine failed before
 its first token ends as run again, and the restarted engine's run of the
 request is a row of its own. The Dashboard, the switch's other segment (⌘3),
-shows all of that status says of the instance: its health — what serves and
-for how long, the Mac's thermal state and memory pressure, the admission
-queue, the engine loop's longest step, the transport and the weights' idle
-release — its throughput's percentiles (a first token's p95, between two of a
-request's tokens, the drafting), the requests' counts and the ones the engine
-holds now, the cache and the SSD's (the hit rates, the prompts resumed, the
-reads and writes, the write-behind queue and any damage), the memory ledger's
-charge, headroom and accounts, and the setup: the Mac, the context and what
-bounds it, the precision, the Neural Engine, web search, vision and reasoning.
+shows all of that status says of the instance. Its health: what serves and for
+how long, the Mac's thermal state and memory pressure as coloured dots, the
+admission queue, the frontend's preparation, the engine loop's longest step, the
+transport and the weights' idle release. Its throughput: the rates it answers
+and reads at now as tiles, each with a line of the last ten minutes drawn from
+the polls the Server has taken — the app's own history, the latest three hundred
+of them, since it asks the server nothing more — beside their percentiles and
+the drafting. Its engine: what the engine reads and answers now and what queues
+for it, the KV page pool and the state cache as meters, the spill, and anything
+wrong with the GPU. Its requests: the counts and the ones the engine holds now,
+as rows of their progress, their tokens and their rates. Its cache and the
+SSD's: the hit rates, the prompts resumed, the tokenizer's, the reads and
+writes, the write-behind queue and any damage. Its memory: the ledger's charge,
+headroom, accounts and denials, and what it held as a line. And its setup: the
+Mac, the context and what bounds it, the precision, the Neural Engine and what
+its split has done, web search and its rounds, vision and reasoning.
 A start that fails
 says why, as its serve record
 has it, the log keeping the starts before it; one that failed for want of
